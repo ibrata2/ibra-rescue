@@ -4,12 +4,13 @@
    ============================================================ */
 
 const $ = s => document.querySelector(s);
-const cv = $('#c'), ctx = cv.getContext('2d');
-let DPR = 1, CW = 0, CH = 0, S = 2, VW = 533;
+const cv = $('#c'), MAINCTX = cv.getContext('2d'); let ctx = MAINCTX;
+let DPR = 1, CW = 0, CH = 0, S = 2, VW = 533, VHV = 300;
 function resize() {
   DPR = Math.min(window.devicePixelRatio || 1, 2);
   CW = cv.width = Math.round(innerWidth * DPR); CH = cv.height = Math.round(innerHeight * DPR);
-  S = CH / VH; VW = CW / S;
+  // مقياس بكسل صحيح (2،3،4…) حتى البكسل آرت يطلع حاد بدون تفاوت بالحجم؛ الشاشة الأطول تشوف سما أكثر
+  const raw = CH / VH; S = raw >= 2 ? Math.floor(raw) : raw; VW = CW / S; VHV = CH / S;
 }
 addEventListener('resize', resize); resize();
 
@@ -120,9 +121,21 @@ const POSE = {
   fallA: [[0, -8], [0, -7], [0, -6], [0, -5], [-1, -8], [-2, -9], [-3, -10], [1, -8], [2, -9], [3, -10], [-1, -4], [-2, -3], [-3, -2], [1, -4], [2, -3], [3, -2]],
   fallB: [[0, -8], [0, -7], [0, -6], [0, -5], [-1, -7], [-2, -7], [-3, -6], [1, -7], [2, -7], [3, -6], [-1, -4], [-1, -3], [-2, -2], [1, -4], [2, -3], [2, -2]],
   sit: [[0, -8], [-1, -7], [0, -7], [1, -7], [0, -6], [0, -5], [0, -4], [0, -3], [0, -2], [1, -1], [2, -1], [3, -1], [-1, -4], [1, -4]],
+  walkA: [[0, -8], [0, -7], [0, -6], [0, -5], [0, -4], [-1, -7], [-2, -6], [1, -7], [2, -6], [-1, -3], [-2, -2], [-2, -1], [1, -3], [1, -2], [2, -1]],
+  walkB: [[0, -8], [0, -7], [0, -6], [0, -5], [0, -4], [-1, -7], [-1, -6], [1, -7], [1, -6], [0, -3], [-1, -2], [0, -1], [0, -3], [1, -2], [0, -1]],
+  runA: [[0, -8], [0, -7], [0, -6], [0, -5], [0, -4], [-1, -7], [-2, -8], [1, -7], [2, -6], [-1, -3], [-2, -2], [-3, -1], [1, -3], [2, -2], [2, -1]],
   swimA: [[0, -4], [-1, -3], [0, -3], [1, -3], [0, -2], [-2, -2], [-3, -3], [2, -2], [3, -1]],
   swimB: [[0, -4], [-1, -3], [0, -3], [1, -3], [0, -2], [-2, -2], [-3, -1], [2, -2], [3, -3]],
 };
+// نسخة من السبرايت بحد غامق 1px (تنحسب مرة وحدة)
+const OUTLINED = new Map();
+function outlined(src) {
+  if (!src) return src; let c = OUTLINED.get(src); if (c) return c;
+  c = document.createElement('canvas'); c.width = src.width + 2; c.height = src.height + 2; const g = c.getContext('2d');
+  for (const [dx, dy] of [[0, 1], [2, 1], [1, 0], [1, 2]]) g.drawImage(src, dx, dy);
+  g.globalCompositeOperation = 'source-in'; g.fillStyle = 'rgba(8,7,6,0.9)'; g.fillRect(0, 0, c.width, c.height);
+  g.globalCompositeOperation = 'source-over'; g.drawImage(src, 1, 1); OUTLINED.set(src, c); return c;
+}
 function px(list, x, y, flip = 1) { for (const p of list) ctx.fillRect(Math.round(x + p[0] * flip), Math.round(y + p[1]), 1, 1); }
 
 /* ---------------- الطيارات: الأنواع والخصائص ---------------- */
@@ -212,6 +225,12 @@ buildHeliSprites();
 let G = null;           // اللعبة الحالية
 const input = { x: 0, y: 0, keys: {} };
 
+/* ---------- إحساس اللعب (game-feel): ثوابت قابلة للتعديل ---------- */
+const REDUCED_MOTION = matchMedia('(prefers-reduced-motion: reduce)').matches;
+const FEEL = { shake: REDUCED_MOTION ? 0.35 : 1, flash: REDUCED_MOTION ? 0.4 : 1, hitStop: 1, outline: true, glow: true, grain: 0.06 };
+// مستويات الاستجابة: صغيرة (مسك)، متوسطة (ضربة بالحايط/زلگة)، ثقيلة (تحطم/انهيار)
+const FB_TIERS = { small: { shake: 0.6, stop: 0, parts: 3 }, medium: { shake: 2.4, stop: 0.055, parts: 8 }, heavy: { shake: 8, stop: 0.11, parts: 18 } };
+const OL_OFF = [[-1, 0], [1, 0], [0, -1], [0, 1]];
 const SKY_TOP = -150; // تگدر تطير أعلى من الشاشة والكاميرا تصعد وياك
 class Game {
   constructor(mi, heliKey) {
@@ -565,7 +584,7 @@ class Game {
   /* ---------------- الهبوط والصعود للطيارة ---------------- */
   land(zone, solid) {
     const h = this.heli, bh = this.ht.box[1] / 2;
-    h.landed = { zone, solid, t: 0, next: 0.4 };
+    h.landed = { zone, solid, t: 0, next: 0.4 }; h.squash = 0.22; this.feedback('small', h.x, h.y + 6);
     h.vx = h.vy = 0; h.tilt = 0; h.rot = 0;
     h.y = (zone ? zone.y : solid.y) - bh - 1;
     if (!SND.play('land')) AU.thud(); this.puff(h.x - 8, h.y + bh); this.puff(h.x + 8, h.y + bh);
@@ -672,7 +691,7 @@ class Game {
 
   /* ---------------- منطق كل شخص ---------------- */
   updatePerson(p, dt, wind) {
-    p.f += dt; p.cool -= dt;
+    p.f += dt; p.cool -= dt; if (p.hitT > 0) p.hitT -= dt; if (p.squash > 0) p.squash -= dt;
     const r = this.rope, h = this.heli, wY = this.waterY();
     const full = this.chain.length + this.cabin.length >= this.ht.cap;
     if (p.st === 'carried') { const c = p.carrier; if (c) { p.x = c.x + 4 * (c.face || 1); p.y = c.y + 5; } return; }
@@ -811,7 +830,7 @@ class Game {
       if (rel > 125) p.grip -= (rel - 125) * 0.009 * dt * fragile * calm; else p.grip = Math.min(1, p.grip + 0.1 * dt);
       p.hitCool = (p.hitCool || 0) - dt;
       if (r.hit[k] > 85 && p.hitCool <= 0) { // ضربة بالحايط (مرة وحدة كل 1.2 ثانية)
-        p.hitCool = 1.2; p.grip -= p.kind === 'crate' ? 0.18 : 0.3 * Math.max(0.6, fragile); p.cool = 1.2; this.sayK(p, 'hit', { force: true }); AU.thud(); this.shake = Math.max(this.shake, 1);
+        p.hitCool = 1.2; p.grip -= p.kind === 'crate' ? 0.18 : 0.3 * Math.max(0.6, fragile); p.cool = 1.2; this.sayK(p, 'hit', { force: true }); AU.thud(); this.feedback('medium', p.x, p.y + 4); p.hitT = 0.16; p.knock = (r.x[k] > h.x ? 1 : -1);
         if (r.hit[k] > 170 && p.kind !== 'crate' && Math.random() < 0.55) p.grip = 0; // ضربة قوية: ينفلت وياه اللي تحته
       }
       r.hit[k] = 0;
@@ -854,7 +873,7 @@ class Game {
         if (nx > sd.x && nx < sd.x + sd.w && p.y <= sd.y + 1 && ny >= sd.y) {
           p.x = nx; p.y = sd.y; AU.thud(); this.puff(p.x, p.y);
           if (p.kind === 'crate' && this.m.cargo === 'melon' && p.vy > 120) { this.breakMelon(p); return; }
-          p.st = 'daze'; p.timer = p.kind === 'crate' ? 0.3 : 2.2;
+          p.st = 'daze'; p.timer = p.kind === 'crate' ? 0.3 : 2.2; p.squash = 0.2;
           p.spot = { x0: Math.max(sd.x + 3, p.x - 10), x1: Math.min(sd.x + sd.w - 3, p.x + 10), y: sd.y };
           this.sayK(p, 'landHard', { force: true }); return;
         }
@@ -876,6 +895,7 @@ class Game {
     }
   }
   afterGrab(p) {
+    this.feedback('small', p.x, p.y); p.squash = 0.18;
     if (this.chain.length >= this.ht.cap - 1 && this.chain.length > 2) { const top = this.chain[0]; if (top && top !== p) setTimeout(() => this.state === 'play' && top.st === 'hang' && this.sayK(top, 'heavy', { force: true }), 700); }
   }
   breakLaundry(ln) {
@@ -927,7 +947,7 @@ class Game {
 
   crash(water, solid) {
     if (this.state !== 'play') return;
-    this.state = 'crash'; this.crashes++; this.shake = 8; this.flash = 0.6;
+    this.state = 'crash'; this.crashes++; this.flash = 0.6; this.feedback('heavy', this.heli.x, this.heli.y, '#ffb060');
     const h = this.heli;
     if (solid && !solid.ground) this.destroyBuilding(solid, clamp(h.x, solid.x + 2, solid.x + solid.w - 2), clamp(h.y, solid.y, solid.y + solid.h)); h.rot = (Math.random() < 0.5 ? -1 : 1) * 4; h.vx *= 0.3; h.vy = -60;
     AU.boom(water); if (water) AU.splash();
@@ -958,7 +978,7 @@ class Game {
         h.wrecked = { water: !hit && wY !== null && bot > wY, t: 0 };
         if (hit) h.y = hit.y - 6; else if (wY !== null && h.y < VH + 30) { h.y = wY - 2; this.splash(h.x, wY, 18); AU.splash(); }
         h.vx = h.vy = 0; h.rot = 0; h.tilt = (h.tilt > 0 ? 1 : -1) * 0.32;
-        this.shake = Math.max(this.shake, 4); AU.thud(); this.puff(h.x - 10, h.y + 5); this.puff(h.x + 10, h.y + 5);
+        this.feedback('medium', h.x, h.y + 6); AU.thud(); this.puff(h.x - 10, h.y + 5); this.puff(h.x + 10, h.y + 5);
         for (let i = 0; i < 24; i++) this.parts.push({ x: h.x + (Math.random() - 0.5) * 20, y: h.y, vx: (Math.random() - 0.5) * 90, vy: -30 - Math.random() * 60, g: 260, life: 1.5, c: i % 3 ? '#ebe1c8' : '#555', s: i % 4 ? 1 : 2, solid: true });
       }
     } else {
@@ -1027,8 +1047,10 @@ class Game {
     // الكاميرا
     const target = clamp(h.x - VW / 2 + h.vx * 0.5, 0, Math.max(0, L.W - VW));
     this.camX = lerp(this.camX, target, 0.08);
-    this.camY = lerp(this.camY || 0, clamp(h.y - 75, SKY_TOP - 20, 0), 0.06); const cy = Math.round(this.camY);
-    const sx = this.shake ? (Math.random() - 0.5) * this.shake : 0, sy = this.shake ? (Math.random() - 0.5) * this.shake : 0;
+    const camY0 = VH - VHV; if (this.camY === undefined) this.camY = camY0;
+    this.camY = lerp(this.camY, Math.min(camY0, Math.max(SKY_TOP - 20, h.y - 75)), 0.06); const cy = Math.round(this.camY);
+    this.prepLook();
+    const tr = this.shake * FEEL.shake, sx = tr ? tr * 0.5 * (Math.sin(this.t * 47) * 0.6 + Math.sin(this.t * 83) * 0.4) : 0, sy = tr ? tr * 0.5 * (Math.sin(this.t * 53 + 1) * 0.6 + Math.sin(this.t * 71) * 0.4) : 0;
     const cam = Math.round(this.camX + sx);
     ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.imageSmoothingEnabled = false;
     // السماء
@@ -1038,17 +1060,21 @@ class Game {
     // النجوم
     if (P.star) {
       ctx.fillStyle = P.star;
-      for (const st of L.stars) { if ((st.b + this.t * 0.3) % 1 < 0.08) continue; const x = ((st.x * (VW + 200) - cam * 0.04) % (VW + 200) + VW + 200) % (VW + 200) - 100; ctx.globalAlpha = 0.4 + st.b * 0.6; ctx.fillRect(Math.round(x), Math.round(st.y * VH + cy * 0.92), 1, 1); }
+      for (const st of L.stars) { if ((st.b + this.t * 0.3) % 1 < 0.08) continue; const x = ((st.x * (VW + 200) - cam * 0.04) % (VW + 200) + VW + 200) % (VW + 200) - 100; ctx.globalAlpha = 0.4 + st.b * 0.6; ctx.fillRect(Math.round(x), Math.round(st.y * VHV + cy * 0.92), 1, 1); }
       ctx.globalAlpha = 1;
     }
     // القمر/الشمس
     this.drawMoon(Math.round(VW * 0.18 - cam * 0.02), Math.round(44 + cy * 0.9), P);
     // الطبقات
-    ctx.drawImage(L.layers.far, -Math.round(cam * 0.3), Math.round(cy * 0.5));
-    ctx.drawImage(L.layers.mid, -Math.round(cam * 0.6), Math.round(cy * 0.25));
-    if (this.m.weather === 'sand') { ctx.fillStyle = 'rgba(150,110,60,0.22)'; ctx.fillRect(0, 0, VW, VH); }
+    ctx.drawImage(L.layers.far, -Math.round(cam * 0.3), Math.round((cy - camY0) * 0.5));
+    ctx.drawImage(L.layers.mid, -Math.round(cam * 0.6), Math.round((cy - camY0) * 0.25));
+    if (this.m.weather === 'sand') { ctx.fillStyle = 'rgba(150,110,60,0.22)'; ctx.fillRect(0, cy - 10, VW, VHV + 20); }
+    // شريط ضباب قريب الأفق (عمق)
+    { const fy = (L.water ? L.water.y : GROUND_Y) - 70, fg2 = ctx.createLinearGradient(0, fy, 0, fy + 80); fg2.addColorStop(0, 'rgba(0,0,0,0)'); fg2.addColorStop(1, P.isDay ? 'rgba(210,205,195,0.35)' : 'rgba(40,36,32,0.35)'); ctx.fillStyle = fg2; ctx.fillRect(0, fy, VW, 80); }
     ctx.drawImage(L.layers.fg, -cam, 0);
     ctx.save(); ctx.translate(-cam, 0);
+    this.drawLights(cam, cy, P);
+    this.drawHeliShadow(P);
 
     // البرق
     if (this.bolt) this.drawBolt(this.bolt);
@@ -1059,7 +1085,7 @@ class Game {
     this.drawLaundry(P);
     // الإعصار
     for (const tw of L.tornados || []) this.drawTornado(tw, P);
-    // الناس (غير المعلّقين)
+    // الناس (غير المعلّقين) — بطبقة الممثلين حتى ياخذون حدود واضحة
     for (const p of this.people) if (p.st !== 'hang' && p.st !== 'swim' && p.st !== 'carried' && p.st !== 'climb' && p.st !== 'climbDown') this.drawPerson(p, P);
     // الحبل
     this.drawRope(P);
@@ -1086,7 +1112,7 @@ class Game {
     // الطقس فوگ كلشي
     ctx.setTransform(S, 0, 0, S, 0, 0);
     this.drawWeather(cam);
-    if (this.flash > 0) { ctx.fillStyle = `rgba(240,235,220,${this.flash * 0.6})`; ctx.fillRect(0, 0, VW, VH); }
+    if (this.flash > 0) { ctx.fillStyle = `rgba(240,235,220,${this.flash * 0.6 * FEEL.flash})`; ctx.fillRect(0, 0, VW, VHV); }
     if (this.m.dark) this.drawDark(cam, cy, sy);
     // تظليل الحواف
     ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -1110,6 +1136,89 @@ class Game {
         ctx.fillStyle = `rgba(235,225,200,${a})`; ctx.fillText(txt, CW / 2, y + hh / 2 + 1);
       }
     }
+  }
+  feedback(tier, x, y, col) {
+    const f = FB_TIERS[tier]; if (!f) return;
+    this.shake = Math.max(this.shake, f.shake);
+    if (f.stop) this.stopT = Math.max(this.stopT || 0, f.stop * FEEL.hitStop);
+    for (let i = 0; i < f.parts; i++) { const a = Math.random() * 6.28, sp = 30 + Math.random() * 70; this.parts.push({ x, y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp - 20, g: 160, life: 0.35 + Math.random() * 0.3, c: col || '#f2e6c4', s: 1, spark: true }); }
+  }
+  /* ---------- الإضاءة والجو (game-stylization): طبقات محسوبة مرة وحدة ---------- */
+  prepLook() {
+    const L = this.L, P = L.P; if (L.looked) return; L.looked = true;
+    const night = !P.isDay;
+    // ضباب جوي: البعيد ياخذ لون السما (عمق)
+    const haze = (c, a, col) => { const g = c.getContext('2d'); g.save(); g.globalCompositeOperation = 'source-atop'; g.globalAlpha = a; g.fillStyle = col; g.fillRect(0, 0, c.width, c.height); g.restore(); };
+    haze(L.layers.far, night ? 0.38 : 0.3, P.sky2); haze(L.layers.mid, night ? 0.16 : 0.14, P.sky2);
+    // خامة (حبيبات) + توهّج الشبابيك + تلوين نهائي: كلها تنخبز بطبقة البنايات مرة وحدة (صفر كلفة وقت اللعب)
+    const fg = L.layers.fg, w = fg.width, hgt = fg.height, fgx = fg.getContext('2d'), im = fgx.getImageData(0, 0, w, hgt), d = im.data;
+    const rng = mulberry(hashStr(this.m.id) + 3);
+    for (let i = 0; i < d.length; i += 4) if (d[i + 3] > 200) { const n = (rng() - 0.5) * 14; d[i] = clamp(d[i] + n, 0, 255); d[i + 1] = clamp(d[i + 1] + n, 0, 255); d[i + 2] = clamp(d[i + 2] + n * 0.9, 0, 255); }
+    fgx.putImageData(im, 0, 0);
+    if (night && FEEL.glow) {
+      const wc = P.win, tr = parseInt(wc.slice(1, 3), 16), tg = parseInt(wc.slice(3, 5), 16), tb = parseInt(wc.slice(5, 7), 16);
+      const spr = document.createElement('canvas'); spr.width = spr.height = 14; const sg = spr.getContext('2d'), rg = sg.createRadialGradient(7, 7, 0, 7, 7, 7);
+      rg.addColorStop(0, 'rgba(255,200,120,0.22)'); rg.addColorStop(1, 'rgba(255,190,110,0)'); sg.fillStyle = rg; sg.fillRect(0, 0, 14, 14);
+      fgx.save(); fgx.globalCompositeOperation = 'lighter';
+      for (let y = 0; y < hgt; y += 3) for (let x = 0; x < w; x += 3) { const i = (y * w + x) * 4; if (Math.abs(d[i] - tr) + Math.abs(d[i + 1] - tg) + Math.abs(d[i + 2] - tb) < 40) fgx.drawImage(spr, x - 7, y - 7); }
+      fgx.restore();
+    }
+    // تلوين (grade): ليل = ظلال زرگة خفيفة، نهار = دفء
+    fgx.save(); fgx.globalCompositeOperation = 'source-atop'; const gg = fgx.createLinearGradient(0, 0, 0, hgt);
+    if (night) { gg.addColorStop(0, 'rgba(70,90,140,0.10)'); gg.addColorStop(1, 'rgba(20,20,40,0.12)'); } else { gg.addColorStop(0, 'rgba(255,230,190,0.08)'); gg.addColorStop(1, 'rgba(110,80,50,0.10)'); }
+    fgx.fillStyle = gg; fgx.fillRect(0, 0, w, hgt); fgx.restore();
+  }
+  // سطح تحت الطيارة (للظل)
+  groundBelow(x, y) {
+    let top = this.waterY() !== null ? this.waterY() : (this.L.groundY || GROUND_Y);
+    for (const s of this.L.solids) if (x > s.x && x < s.x + s.w && s.y > y && s.y < top) top = s.y;
+    return top;
+  }
+  drawHeliShadow(P) {
+    const h = this.heli; if (this.state === 'crash' && h.wrecked) return;
+    const gy = this.groundBelow(h.x, h.y + 6), dist = gy - h.y; if (dist > 260) return;
+    const k = 1 - dist / 260, w = Math.round(10 + 14 * k);
+    ctx.fillStyle = P.isDay ? `rgba(30,26,20,${0.32 * k})` : `rgba(0,0,0,${0.45 * k})`;
+    ctx.fillRect(Math.round(h.x - w / 2), Math.round(gy - 1), w, 1); ctx.fillRect(Math.round(h.x - w / 2 + 2), Math.round(gy - 2), w - 4, 1);
+  }
+  // الضوء: القمر، النار، أضواء الطيارة، الشبابيك (إضافي 'lighter')
+  drawLights(cam, cy, P) {
+    const night = !P.isDay, h = this.heli; if (!FEEL.glow) return;
+    ctx.save(); ctx.globalCompositeOperation = 'lighter';
+    const glow = (x, y, r, col) => { const g = ctx.createRadialGradient(x, y, 0, x, y, r); g.addColorStop(0, col); g.addColorStop(1, 'rgba(0,0,0,0)'); ctx.fillStyle = g; ctx.fillRect(x - r, y - r, r * 2, r * 2); };
+    for (const f of this.L.fires || []) { if (f.x + f.w < cam - 60 || f.x > cam + VW + 60) continue; glow(f.x + f.w / 2, f.y - 14, 60 + Math.sin(this.t * 9 + f.x) * 5, 'rgba(255,120,40,0.35)'); }
+    if (night && !(this.state === 'crash' && h.wrecked)) {
+      // ضوء أحمر يرمش + ضوء هبوط خفيف لتحت
+      if (Math.sin(this.t * 8) > 0.6) glow(h.x, h.y - 4, 10, 'rgba(255,60,60,0.5)');
+      const gy = this.groundBelow(h.x, h.y + 6); if (gy - h.y < 140) glow(h.x, gy - 2, 26, `rgba(255,240,200,${0.18 * (1 - (gy - h.y) / 140)})`);
+    }
+    if (this.bolt) glow(this.bolt.x, cy + 40, 200, 'rgba(200,210,255,0.25)');
+    ctx.restore();
+  }
+  // مرور ألوان نهائي (tone/grade) + حبيبات
+  drawGrade(P) {
+    ctx.save(); ctx.setTransform(1, 0, 0, 1, 0, 0);
+    const g = ctx.createLinearGradient(0, 0, 0, CH);
+    if (P.isDay) { g.addColorStop(0, 'rgba(255,236,200,0.10)'); g.addColorStop(1, 'rgba(120,90,60,0.12)'); }
+    else { g.addColorStop(0, 'rgba(40,60,110,0.16)'); g.addColorStop(0.7, 'rgba(0,0,0,0)'); g.addColorStop(1, 'rgba(255,170,90,0.08)'); }
+    ctx.globalCompositeOperation = 'soft-light'; ctx.fillStyle = g; ctx.fillRect(0, 0, CW, CH);
+    if (Game.grain && FEEL.grain) { ctx.globalCompositeOperation = 'overlay'; ctx.globalAlpha = FEEL.grain; ctx.fillStyle = ctx.createPattern(Game.grain, 'repeat'); ctx.translate((this.t * 61 | 0) % 128, (this.t * 37 | 0) % 128); ctx.fillRect(-128, -128, CW + 256, CH + 256); }
+    ctx.restore();
+  }
+  // طبقة الممثلين (ناس + حبل + طيارة) بحدود غامقة حتى تبين فوگ البنايات
+  actorBegin(cam, cy) {
+    const w = Math.ceil(VW) + 40, hgt = Math.ceil(VHV) + 40;
+    if (!Game.act || Game.act.width !== w || Game.act.height !== hgt) { Game.act = document.createElement('canvas'); Game.act.width = w; Game.act.height = hgt; Game.out = document.createElement('canvas'); Game.out.width = w; Game.out.height = hgt; }
+    const a = Game.act.getContext('2d'); a.setTransform(1, 0, 0, 1, 0, 0); a.clearRect(0, 0, w, hgt); a.imageSmoothingEnabled = false;
+    a.setTransform(1, 0, 0, 1, -(cam - 20), -(cy - 20)); ctx = a; this.actOrg = [cam - 20, cy - 20];
+  }
+  actorEnd(P) {
+    ctx = MAINCTX; const A = Game.act, O = Game.out, o = O.getContext('2d');
+    o.setTransform(1, 0, 0, 1, 0, 0); o.globalCompositeOperation = 'source-over'; o.clearRect(0, 0, O.width, O.height);
+    for (const [dx, dy] of [[-1, 0], [1, 0], [0, -1], [0, 1]]) o.drawImage(A, dx, dy);
+    o.globalCompositeOperation = 'source-in'; o.fillStyle = P.isDay ? 'rgba(250,246,236,0.75)' : 'rgba(8,7,6,0.9)'; o.fillRect(0, 0, O.width, O.height);
+    o.globalCompositeOperation = 'source-over'; o.drawImage(A, 0, 0);
+    ctx.drawImage(O, this.actOrg[0], this.actOrg[1]);
   }
   /* ---------- الظلام (قصة الرعب): بس ضوء الطيارة يكشف ---------- */
   drawDark(cam, cy, sy) {
@@ -1237,7 +1346,16 @@ class Game {
     if (k === 'crate') return this.drawCrate(p, P);
     if (k === 'sheep') return this.drawSheep(p, P);
     if (k === 'cat') return this.drawCat(p, P);
-    this.drawHuman(p, P);
+    { // تمدد/انضغاط، تمرجح التعلّق، وارتداد الضربة (2D procedural)
+      let sxk = 1, syk = 1, rot = 0, kx = 0; const hang = p.st === 'hang' || p.st === 'climb' || p.st === 'climbDown';
+      if (p.st === 'jump') { if (p.vy < 0) { sxk = 0.86; syk = 1.16; } else { sxk = 0.94; syk = 1.06; } }
+      if (p.squash > 0) { const q = Math.min(1, p.squash / 0.2); sxk = 1 + 0.28 * q; syk = 1 - 0.24 * q; }
+      if (p.st === 'hang') rot = clamp(-((p.vx || 0) - this.heli.vx) * 0.004, -0.45, 0.45);
+      if (p.hitT > 0) kx = (p.knock || 1) * p.hitT * 10;
+      if (sxk !== 1 || syk !== 1 || rot || kx) {
+        const ax = p.x, ay = hang ? p.y : p.y; ctx.save(); ctx.translate(ax + kx, ay); if (rot) ctx.rotate(rot); ctx.scale(sxk, syk); ctx.translate(-ax, -ay); this.drawHumanOL(p, P); ctx.restore();
+      } else this.drawHumanOL(p, P);
+    }
     const x = Math.round(p.x), y = Math.round(p.y);
     // إضافات فوق الشخص
     const top = p.st === 'hang' ? y + 2 : p.st === 'swim' ? y - 5 : p.st === 'daze' ? y - 9 : y - 12;
@@ -1293,15 +1411,23 @@ class Game {
     ctx.fillRect(x - 3 * f, by - 1 - fr, 1, 2);
     if (p.st !== 'swim') { ctx.fillRect(x - 2, by + 2, 1, 2); ctx.fillRect(x + 2, by + 2, 1, 2); }
   }
+  // حد غامق 1px حول الشخص حتى يبين فوگ البنايات (يرسم نفس الوضعية بلون الحد بأربع إزاحات)
+  drawHumanOL(p, P) {
+    if (FEEL.outline) { this.olCol = P.isDay ? 'rgba(250,246,236,0.7)' : 'rgba(8,7,6,0.85)'; for (const [dx, dy] of OL_OFF) { ctx.translate(dx, dy); this.drawHuman(p, P); ctx.translate(-dx, -dy); } this.olCol = null; }
+    this.drawHuman(p, P);
+  }
   drawHuman(p, P) {
-    if (p.st === 'jump') { ctx.fillStyle = P.person; const x = p.x, y = Math.round(p.y); px(POSE.head, x, y); px(POSE.waveA, x, y, p.face); return; }
-    if (p.st === 'hang' && p.carry) { ctx.fillStyle = P.person; const f = p.face || 1; ctx.fillRect(Math.round(p.x + 1 * f), Math.round(p.y) + 5, 1, 1); ctx.fillRect(Math.round(p.x + 2 * f), Math.round(p.y) + 5, 1, 1); }
-    ctx.fillStyle = P.person;
+    if (p.st === 'jump') { ctx.fillStyle = this.olCol || (p.hitT > 0 ? '#ffffff' : P.person); const x = p.x, y = Math.round(p.y); px(POSE.head, x, y); px(POSE.waveA, x, y, p.face); return; }
+    if (p.st === 'hang' && p.carry) { ctx.fillStyle = this.olCol || (p.hitT > 0 ? '#ffffff' : P.person); const f = p.face || 1; ctx.fillRect(Math.round(p.x + 1 * f), Math.round(p.y) + 5, 1, 1); ctx.fillRect(Math.round(p.x + 2 * f), Math.round(p.y) + 5, 1, 1); }
+    ctx.fillStyle = this.olCol || (p.hitT > 0 ? '#ffffff' : P.person);
     const fr = Math.floor(p.f * 6) % 2, x = p.x, y = Math.round(p.y);
     if (p.st === 'wait') {
       const near = Math.abs(this.heli.x - p.x) < 140 && this.state === 'play';
-      if (near) { const jump = (Math.floor(p.f * 5) % 3 === 0) ? -1 : 0; px(POSE.head, x, y + jump); px(fr ? POSE.waveA : POSE.waveB, x, y + jump, p.face); }
-      else { px(POSE.head, x, y); px(POSE.stand, x, y, p.face); if (p.wdir) { ctx.clearRect; } }
+      const wf = Math.floor(p.f * 9) % 4;
+      if (p.running) { const b = wf % 2 ? -1 : 0; px(POSE.head, x, y + b); px(wf < 2 ? POSE.runA : POSE.walkB, x, y + b, p.face); }
+      else if (near) { const jump = (Math.floor(p.f * 5) % 3 === 0) ? -1 : 0; px(POSE.head, x, y + jump); px(fr ? POSE.waveA : POSE.waveB, x, y + jump, p.face); }
+      else if (p.wdir) { px(POSE.head, x, y - (wf % 2)); px([POSE.walkA, POSE.stand, POSE.walkB, POSE.stand][wf], x, y, p.face); }
+      else { const br = Math.sin(p.f * 2.2 + p.id) > 0.92 ? -1 : 0; px(POSE.head, x, y + br); px(POSE.stand, x, y, p.face); }
     } else if (p.st === 'climb' || p.st === 'climbDown' || p.st === 'scale') {
       const st = Math.floor(p.f * 5) % 2; px(POSE.hang, x, y);
       ctx.fillRect(Math.round(x - 1), y + 9, 1, st ? 2 : 3); ctx.fillRect(Math.round(x + 1), y + 9, 1, st ? 3 : 2);
@@ -1310,7 +1436,7 @@ class Game {
       px(POSE.hang, x, y);
       const sw = clamp(Math.round(-p.vx * 0.02), -2, 2), kick = Math.floor(p.f * (p.grip < 0.5 ? 14 : 4)) % 2;
       ctx.fillRect(Math.round(x - 1 + sw), y + 9, 1, 3); ctx.fillRect(Math.round(x + 1 + sw + (kick ? 1 : 0)), y + 9, 1, 3 - kick);
-      if (p.grip < 0.45) { ctx.fillStyle = '#c8323c'; if (fr) ctx.fillRect(Math.round(x + 2), y + 2, 1, 2); ctx.fillStyle = P.person; }
+      if (p.grip < 0.45) { ctx.fillStyle = '#c8323c'; if (fr) ctx.fillRect(Math.round(x + 2), y + 2, 1, 2); ctx.fillStyle = this.olCol || (p.hitT > 0 ? '#ffffff' : P.person); }
     } else if (p.st === 'fall' || p.st === 'twister') {
       px(POSE.head, x, y); px(fr ? POSE.fallA : POSE.fallB, x, y);
     } else if (p.st === 'swim') {
@@ -1326,9 +1452,11 @@ class Game {
     }
   }
   drawHeli() {
-    const h = this.heli, ht = this.ht, spr = SPR[this.heliKey] || SPR[this.m.heli];
-    ctx.save(); ctx.translate(Math.round(h.x), Math.round(h.y)); ctx.rotate(h.tilt); ctx.scale(h.face, 1);
-    ctx.drawImage(spr, -ht.cx, -ht.cy);
+    const h = this.heli, ht = this.ht, spr = outlined(SPR[this.heliKey] || SPR[this.m.heli]);
+    if (h.squash > 0) h.squash -= 1 / 60;
+    const q = h.squash > 0 ? Math.sin(Math.min(1, h.squash / 0.22) * Math.PI) * 0.12 : 0;
+    ctx.save(); ctx.translate(Math.round(h.x), Math.round(h.y)); ctx.rotate(h.tilt); ctx.scale(h.face * (1 + q), 1 - q);
+    ctx.drawImage(spr, -ht.cx - 1, -ht.cy - 1);
     // الدوّارات
     for (const [rx, ry, len] of ht.rotors) {
       const ph = this.t * 38 + rx, hl = Math.abs(Math.cos(ph)) * len;
@@ -1402,20 +1530,20 @@ class Game {
     const wt = this.m.weather, wind = this.windAt(this.t);
     const raining = wt === 'rain' || wt === 'storm' || (this.m.style === 'mountain');
     if (raining) {
-      if (this.rain.length < 220) for (let i = 0; i < 220; i++) this.rain.push({ x: Math.random() * VW, y: Math.random() * VH, s: 160 + Math.random() * 120 });
+      if (this.rain.length < 220) for (let i = 0; i < 220; i++) this.rain.push({ x: Math.random() * VW, y: Math.random() * VHV, s: 160 + Math.random() * 120 });
       ctx.fillStyle = this.L.P.isDay ? 'rgba(40,40,40,0.5)' : 'rgba(220,214,196,0.45)';
       const dt = 1 / 60;
       for (const d of this.rain) {
-        d.y += d.s * dt; d.x += wind * 2.4 * dt; if (d.y > VH) { d.y = -6; d.x = Math.random() * VW; } if (d.x > VW) d.x -= VW; if (d.x < 0) d.x += VW;
+        d.y += d.s * dt; d.x += wind * 2.4 * dt; if (d.y > VHV) { d.y = -6; d.x = Math.random() * VW; } if (d.x > VW) d.x -= VW; if (d.x < 0) d.x += VW;
         const len = 5, sl = wind * 0.04;
         for (let k = 0; k < len; k++) ctx.fillRect(Math.round(d.x + sl * k), Math.round(d.y + k), 1, 1);
       }
     }
     if (wt === 'sand' || wt === 'wind') {
-      if (this.dust.length < 160) for (let i = 0; i < 160; i++) this.dust.push({ x: Math.random() * VW, y: Math.random() * VH, s: 0.5 + Math.random() });
+      if (this.dust.length < 160) for (let i = 0; i < 160; i++) this.dust.push({ x: Math.random() * VW, y: Math.random() * VHV, s: 0.5 + Math.random() });
       ctx.fillStyle = wt === 'sand' ? 'rgba(210,170,110,0.55)' : 'rgba(230,220,200,0.35)';
       for (const d of this.dust) { d.x += (wind * 4 * d.s + 30) / 60; d.y += Math.sin(this.t * 2 + d.x * 0.05) * 0.2; if (d.x > VW) d.x = 0; if (d.x < 0) d.x = VW; ctx.fillRect(Math.round(d.x), Math.round(d.y), wt === 'sand' ? 2 : 3, 1); }
-      if (wt === 'sand') { const a = 0.18 + 0.08 * Math.sin(this.t * 0.6); ctx.fillStyle = `rgba(160,120,70,${a})`; ctx.fillRect(0, 0, VW, VH); }
+      if (wt === 'sand') { const a = 0.18 + 0.08 * Math.sin(this.t * 0.6); ctx.fillStyle = `rgba(160,120,70,${a})`; ctx.fillRect(0, 0, VW, VHV); }
     }
   }
   drawIndicators(cam) {
@@ -1516,7 +1644,8 @@ function frame(now) {
   pollGamepad();
   if (G && !paused) {
     acc += dt;
-    while (acc >= FIXED) { G.step(FIXED); acc -= FIXED; }
+    if (G.stopT > 0) { G.stopT -= dt; acc = 0; } // توقف لحظي (hit-stop) — الكاميرا والواجهة تبقى تشتغل
+    else while (acc >= FIXED) { G.step(FIXED); acc -= FIXED; }
     G.render();
     updateHUD();
     const h = G.heli; const sp = Math.min(1, Math.hypot(h.vx, h.vy) / 120);
