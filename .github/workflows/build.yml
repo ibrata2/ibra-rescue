@@ -137,6 +137,21 @@ jobs:
       - uses: actions/download-artifact@v4
         with: { path: dist, merge-multiple: true }
       - run: ls -la dist
+      # ملف مضغوط للتحميل اليدوي: المثبّت + ملف ترحيب + تعليمات التنصيب
+      # (ملفات Setup.exe و portable.exe تبقى بالإصدار لأن التحديث الداخلي يعتمد عليها)
+      - name: Package Windows ZIP
+        run: |
+          v="${{ steps.ver.outputs.v }}"
+          d="$RUNNER_TEMP/IBRA-RESCUE-$v"
+          mkdir -p "$d"
+          cp "dist/IBRA-RESCUE-$v-Setup.exe" "$d/"
+          for f in build/zip/*.txt; do
+            # UTF-8 مع BOM ونهايات أسطر ويندوز حتى يفتح العربي صح بالمفكرة
+            printf '\xEF\xBB\xBF' > "$d/$(basename "$f")"
+            sed "s/{VERSION}/$v/g; s/\$/\r/" "$f" >> "$d/$(basename "$f")"
+          done
+          (cd "$RUNNER_TEMP" && zip -9 -r "$GITHUB_WORKSPACE/dist/IBRA-RESCUE-$v.zip" "IBRA-RESCUE-$v")
+          unzip -l "dist/IBRA-RESCUE-$v.zip"
       - name: Publish release v${{ steps.ver.outputs.v }}
         uses: softprops/action-gh-release@v2
         with:
@@ -145,6 +160,7 @@ jobs:
           name: IBRA RESCUE v${{ steps.ver.outputs.v }} — حبل النجاة
           make_latest: true
           files: |
+            dist/*.zip
             dist/*.exe
             dist/*.apk
             dist/*.ipa
